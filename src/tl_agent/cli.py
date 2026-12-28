@@ -8,13 +8,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date as date_cls
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from tl_agent import __version__
+
+if TYPE_CHECKING:
+    from tl_agent.models import Decision
 
 
 def _opt(*param_decls: str, **kwargs: Any) -> Any:
@@ -220,6 +223,53 @@ def status(
         )
 
     console.print(table)
+
+
+@app.command()
+def pending(
+    run_date: Annotated[
+        str,
+        _opt("--date", help="ISO run date to list (defaults to all run dates)"),
+    ] = "",
+) -> None:
+    """List drafts still waiting for the team lead's approval, oldest first."""
+    from tl_agent.settings import get_settings
+    from tl_agent.storage import connect
+    from tl_agent.storage.repos import decisions as decisions_repo
+
+    try:
+        target = date_cls.fromisoformat(run_date).isoformat() if run_date else None
+    except ValueError as exc:
+        raise typer.BadParameter(
+            f"{run_date!r} is not a valid ISO date (YYYY-MM-DD)", param_hint="--date"
+        ) from exc
+
+    rows: list[Decision] = []
+    db_path = get_settings().sqlite_path
+    # connect() would create a missing file, and `status` can leave one without tables.
+    if db_path.exists():
+        conn = connect(db_path)
+        try:
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'decisions'"
+            ).fetchone():
+                rows = decisions_repo.list_pending(conn, run_date=target)
+        finally:
+            conn.close()
+
+    if not rows:
+        console.print("no pending decisions")
+        return
+
+    for d in rows:
+        text = " ".join(d.proposed_body.splitlines())
+        if len(text) > 80:
+            text = text[:79] + "…"
+        review = "yes" if d.needs_review else "no"
+        # Not console.print: rich would wrap the line and interpret markup in the draft.
+        typer.echo(
+            f"{d.run_date}  {d.proposed_mode.value}  {d.hotspot_id}  needs review: {review}  {text}"
+        )
 
 
 @app.command(name="import-jira")
